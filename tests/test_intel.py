@@ -438,5 +438,108 @@ class TorHistory(unittest.TestCase):
             self.assertEqual({e.category for e in out}, {VPN, TOR})
 
 
+class Refresh(unittest.TestCase):
+    T0 = datetime.datetime(2026, 11, 29, 3, 17, tzinfo=datetime.timezone.utc)
+
+    @staticmethod
+    def sources(tor, proxies):
+        src = [sources.Source('tor', TOR, 'mem://tor', lambda b: sources.parse_tor(tor), 't', True),
+               sources.Source('relay', RELAY, 'mem://relay', lambda b: sources.entries(['104.28.0.0/16'], RELAY, 'relay', 'prefix'), 't', True),
+               sources.Source('vpn', VPN, 'mem://vpn', lambda b: [Entry(net('89.35.28.131'), VPN, 'vpn', 'exact')], 't', True)]
+        for i, (group, body) in enumerate(proxies):
+            src.append(sources.proxy_source(f'p{i}', group, f'mem://p{i}', 't', True))
+            src[-1].parse = (lambda sid, body: lambda b: sources.parse_proxy_list(sid)(body))(f'p{i}', body)
+        return src
+
+    @contextlib.contextmanager
+    def offline(self):
+        orig = build.fetch
+        build.fetch = lambda url, headers=None: b''
+        try:
+            yield
+        finally:
+            build.fetch = orig
+
+    def daily(self, d, now=None):
+        with self.offline():
+            return build.build(os.path.join(d, 'published'), now=now or self.T0, state=os.path.join(d, 'state'),
+                               sources=self.sources(b'185.220.101.1\n', [('a', b'45.90.28.7:80\n'), ('b', b'45.90.28.7:3128\n')]))
+
+    def refreshed(self, d, tor, proxies, now, out='dist'):
+        from intel import refresh
+        with self.offline():
+            return refresh.refresh(os.path.join(d, out), os.path.join(d, 'published'), state=os.path.join(d, 'state'),
+                                   sources=self.sources(tor, proxies), now=now)
+
+    def test_refresh_replaces_only_tor_and_proxies(self):
+        with tempfile.TemporaryDirectory() as d:
+            daily = self.daily(d)
+            self.assertEqual(daily['full_build_at'], daily['as_of'])
+            later = self.T0 + datetime.timedelta(hours=1)
+            m = self.refreshed(d, b'185.220.101.1\n185.220.101.9\n',
+                               [('a', b'45.90.29.44:80\n104.28.200.15:80\n'), ('b', b'45.90.29.44:8080\n104.28.200.15:3128\n')], later)
+            self.assertEqual((m['as_of'], m['full_build_at']), ('2026-11-29T04:17:00Z', daily['as_of']))
+            for category in (VPN, RELAY, HOSTING):
+                self.assertEqual(m['lists'][category], daily['lists'][category])
+                with open(os.path.join(d, 'published', m['lists'][category]['file']), 'rb') as a, \
+                        open(os.path.join(d, 'dist', m['lists'][category]['file']), 'rb') as b:
+                    self.assertEqual(a.read(), b.read())
+            self.assertEqual(m['lists'][TOR]['networks'], 2)
+            body = open(os.path.join(d, 'dist', 'proxy.txt')).read()
+            # The new proxy, the one from the daily build (7-day history), never a relay address.
+            self.assertIn('45.90.29.44', body)
+            self.assertIn('45.90.28.7', body)
+            self.assertNotIn('104.28.200.15', body)
+            self.assertEqual(m['proxy']['addresses_from_history'], 1)
+            # The source report keeps the daily build's other sources and has the refreshed ones once.
+            ids = [s['id'] for s in m['sources']]
+            self.assertEqual(sorted(ids), sorted(s['id'] for s in daily['sources']))
+            self.assertEqual(len(ids), len(set(ids)))
+
+    def test_a_proxy_seen_in_a_refresh_stays_through_the_next_daily_build(self):
+        with tempfile.TemporaryDirectory() as d:
+            self.daily(d)
+            self.refreshed(d, b'185.220.101.1\n', [('a', b'45.90.29.44:80\n'), ('b', b'45.90.29.44:8080\n')],
+                           self.T0 + datetime.timedelta(hours=1))
+            m = self.daily(d, now=self.T0 + datetime.timedelta(days=1))
+            self.assertIn('45.90.29.44', open(os.path.join(d, 'published', 'proxy.txt')).read())
+            self.assertEqual(m['proxy']['addresses_from_history'], 1)
+
+    def test_refresh_stops_when_the_daily_build_is_old(self):
+        from intel import refresh
+        with tempfile.TemporaryDirectory() as d:
+            self.daily(d)
+            proxies = [('a', b'45.90.28.7:80\n'), ('b', b'45.90.28.7:3128\n')]
+            self.refreshed(d, b'185.220.101.1\n', proxies, self.T0 + datetime.timedelta(hours=refresh.FULL_BUILD_MAX_AGE_HOURS))
+            with self.assertRaisesRegex(SystemExit, 'more than 48 hours ago'):
+                self.refreshed(d, b'185.220.101.1\n', proxies, self.T0 + datetime.timedelta(hours=refresh.FULL_BUILD_MAX_AGE_HOURS, minutes=1),
+                               out='dist2')
+
+    def test_refresh_never_reuses_as_of_and_checks_copied_lists(self):
+        with tempfile.TemporaryDirectory() as d:
+            self.daily(d)
+            proxies = [('a', b'45.90.28.7:80\n'), ('b', b'45.90.28.7:3128\n')]
+            # The plugin rejects a changed manifest whose as_of is not newer ("Intel rollback rejected").
+            with self.assertRaisesRegex(SystemExit, 'not after the published'):
+                self.refreshed(d, b'185.220.101.1\n', proxies, self.T0)
+            with open(os.path.join(d, 'published', 'vpn.txt'), 'ab') as f:
+                f.write(b'198.51.100.7\n')
+            with self.assertRaisesRegex(SystemExit, 'vpn.txt does not match'):
+                self.refreshed(d, b'185.220.101.1\n', proxies, self.T0 + datetime.timedelta(hours=1))
+
+    def test_refresh_refuses_a_collapsed_proxy_list(self):
+        with tempfile.TemporaryDirectory() as d:
+            many = b''.join(f'45.90.{i}.7:80\n'.encode() for i in range(10))
+            with self.offline():
+                build.build(os.path.join(d, 'published'), now=self.T0, state=os.path.join(d, 'state'),
+                            sources=self.sources(b'185.220.101.1\n', [('a', many), ('b', many)]))
+            # Without the history only one proxy is agreed: a broken source, not a smaller internet.
+            later = self.T0 + datetime.timedelta(hours=47)
+            with open(os.path.join(d, 'state', 'proxy-history.json'), 'w') as f:
+                json.dump({}, f)
+            with self.assertRaisesRegex(SystemExit, 'PROXY: 10 -> 1 networks'):
+                self.refreshed(d, b'185.220.101.1\n', [('a', b'45.90.200.7:80\n'), ('b', b'45.90.200.7:80\n')], later)
+
+
 if __name__ == '__main__':
     unittest.main()

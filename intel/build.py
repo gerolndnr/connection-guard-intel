@@ -333,11 +333,9 @@ def build(out, include_all=False, force=False, sources=None, key_pem=None, now=N
     warnings = check_shrink(previous, counts, force)
     groups = {s.id: s.group for s in sources if s.group}
     proxies, proxies_from_history = proxy_networks(entries, groups, result[RELAY], os.path.join(state or 'state', 'proxy-history.json'), now)
-    # Defaults (no error, not optional) are left out of each source's entry: the plugin reads at most 65,536 bytes.
-    # RIPEstat ASN sources share one URL template and terms, given once under `asn_sources`.
-    listed = [{k: v for k, v in r.items() if not (k == 'error' and v is None) and not (k == 'optional' and v is False)
-               and not (k in ('url', 'terms') and ASN_SOURCE.match(r['id']))} for r in report]
-    manifest = dict(schema=1, as_of=as_of, evaluation_only=include_all, sources=listed, warnings=warnings, lists={},
+    # `full_build_at` stays with every hourly refresh of the Tor and proxy lists (intel/refresh.py); `as_of` moves.
+    manifest = dict(schema=1, as_of=as_of, full_build_at=as_of, evaluation_only=include_all, sources=listed_sources(report),
+                    warnings=warnings, lists={},
                     additional_lists={}, asn_sources=dict(ASN_SOURCES, names=asn_names(sources)),
                     proxy=dict(min_lists=PROXY_MIN_LISTS, history_days=PROXY_HISTORY_DAYS, addresses_from_history=proxies_from_history),
                     vpn_addresses_from_history=kept, history_days=HISTORY_DAYS,
@@ -355,6 +353,18 @@ def build(out, include_all=False, force=False, sources=None, key_pem=None, now=N
         target = manifest['additional_lists'] if category in ADDITIONAL else manifest['lists']
         target[category] = dict(file=name, sha256=hashlib.sha256(body).hexdigest(), bytes=len(body),
                                 networks=len(networks), addresses=addresses(networks))
+    write_manifest(out, manifest, key_pem)
+    return manifest
+
+
+def listed_sources(report):
+    """Defaults (no error, not optional) are left out of each source's entry: the plugin reads at most 65,536 bytes.
+    RIPEstat ASN sources share one URL template and terms, given once under `asn_sources`."""
+    return [{k: v for k, v in r.items() if not (k == 'error' and v is None) and not (k == 'optional' and v is False)
+             and not (k in ('url', 'terms') and ASN_SOURCE.match(r['id']))} for r in report]
+
+
+def write_manifest(out, manifest, key_pem=None):
     if set(manifest['lists']) != set(CATEGORIES):
         raise SystemExit(f'manifest lists must be exactly {CATEGORIES} for Connection Guard 0.6.0, got {sorted(manifest["lists"])}')
     # Compact: the plugin reads at most 65,536 bytes, and every source adds a report entry.
@@ -367,7 +377,6 @@ def build(out, include_all=False, force=False, sources=None, key_pem=None, now=N
     if key_pem:
         with open(os.path.join(out, 'manifest.json.sig'), 'w') as f:
             f.write(sign(data, key_pem) + '\n')
-    return manifest
 
 
 def main(argv=None):

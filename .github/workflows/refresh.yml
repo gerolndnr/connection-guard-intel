@@ -1,0 +1,57 @@
+name: refresh
+# Tor exits and open proxies change by the hour, faster than the daily build (build.yml). Every hour this rebuilds tor.txt
+# and proxy.txt from their sources on top of the last published build, with the same rules and histories, and publishes a
+# new signed manifest (intel/refresh.py). It shares the publish queue and the state with the daily build.
+on:
+  schedule: [{ cron: '41 * * * *' }]
+  workflow_dispatch:
+permissions: { contents: write }
+jobs:
+  refresh:
+    if: github.ref == 'refs/heads/main'
+    concurrency:
+      group: intel-publish
+      cancel-in-progress: false
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: '3.12' }
+      - run: pip install cryptography==45.0.7
+      - run: python -m unittest discover -s tests
+      - name: Read the last published build
+        id: baseline
+        run: |
+          git fetch --no-tags --depth=1 origin refs/heads/lists
+          echo "commit=$(git rev-parse FETCH_HEAD)" >> "$GITHUB_OUTPUT"
+          mkdir -p "$RUNNER_TEMP/previous"
+          git archive FETCH_HEAD | tar -x -C "$RUNNER_TEMP/previous"
+      - uses: actions/cache/restore@v4
+        with: { path: state, key: "intel-state-${{ github.run_id }}", restore-keys: intel-state- }
+      - name: Refresh
+        id: refresh
+        env:
+          INTEL_SIGNING_KEY: ${{ secrets.INTEL_SIGNING_KEY }}
+        run: |
+          : "${INTEL_SIGNING_KEY:?INTEL_SIGNING_KEY is required to publish}"
+          python -m intel.refresh --previous "$RUNNER_TEMP/previous" --out dist --state state
+      - uses: actions/cache/save@v4
+        if: always() && steps.refresh.outcome != 'skipped' && steps.refresh.outcome != 'cancelled'
+        with: { path: state, key: "intel-state-${{ github.run_id }}" }
+      # Kept a week; the monthly report reads the daily `lists` artifacts only.
+      - uses: actions/upload-artifact@v4
+        with: { name: lists-refresh, path: dist, retention-days: 7 }
+      - name: Publish to the lists branch
+        env:
+          BASELINE_COMMIT: ${{ steps.baseline.outputs.commit }}
+        run: |
+          cd dist
+          git init -q -b lists
+          git -c user.name="intel build" -c user.email="actions@users.noreply.github.com" add -A
+          git -c user.name="intel build" -c user.email="actions@users.noreply.github.com" commit -q -m "Lists as of $(python -c 'import json;print(json.load(open("manifest.json"))["as_of"])') (Tor and proxies refreshed)"
+          for attempt in 1 2 3; do
+            git push -q "--force-with-lease=refs/heads/lists:$BASELINE_COMMIT" \
+              "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git" lists && exit 0
+            sleep $((attempt * 20))
+          done
+          exit 1

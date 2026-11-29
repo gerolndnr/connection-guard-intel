@@ -2,7 +2,7 @@
 
 Connection Guard Intel has two parts. **Intel Local** is this repository: signed lists that Connection Guard evaluates on your own server. **Intel Cloud** is a separate hosted service for servers linked to the Connection Guard dashboard; it is not built from here.
 
-Lists for recognising VPN, Tor, privacy-relay and hosting addresses, built daily from public sources. Connection Guard loads them as local lists: player addresses never leave the server, and there is no quota and no per-lookup cost.
+Lists for recognising VPN, Tor, privacy-relay and hosting addresses, built daily from public sources; the Tor and proxy lists are refreshed every hour. Connection Guard loads them as local lists: player addresses never leave the server, and there is no quota and no per-lookup cost.
 
 | List | Meaning in Connection Guard |
 | --- | --- |
@@ -24,7 +24,7 @@ An address that is on no list is **unknown**, not clean. Connection Guard then a
 
 **In your own plugin or bot:** [clients/](clients/) has one-file clients for Java, Node.js and Python that verify the signature and check addresses locally.
 
-Lists: `https://intel.connectionguard.net/{vpn,tor,relay,hosting,proxy,booster,p2p,mobile}.txt`, `manifest.json` and `manifest.json.sig`, rebuilt daily. Sources, terms and the takedown route are in [SOURCES.md](SOURCES.md); corrections and objections go to legal@connectionguard.net.
+Lists: `https://intel.connectionguard.net/{vpn,tor,relay,hosting,proxy,booster,p2p,mobile}.txt`, `manifest.json` and `manifest.json.sig`, rebuilt daily, with `tor.txt` and `proxy.txt` refreshed every hour. Sources, terms and the takedown route are in [SOURCES.md](SOURCES.md); corrections and objections go to legal@connectionguard.net.
 
 ## How it is built
 
@@ -55,6 +55,12 @@ The pipeline:
 
    The last two protect Connection Guard 0.6.0, which rejects such a manifest; new lists go into `additional_lists`.
 7. Signs `manifest.json` with ECDSA P-256 (`INTEL_SIGNING_KEY`).
+
+**Hourly refresh of Tor and proxies** (`python -m intel.refresh`, [refresh.yml](.github/workflows/refresh.yml)). A proxy list names the proxies that answered its last check, and bot tools load such lists right before they connect; the daily build saw only the proxies listed at its own moment. Every hour the refresh fetches only the Tor and proxy sources, applies the same rules and histories (two maintainers, 7 days; Tor 3 days), copies every other list after checking its sha256 against the signed manifest, and signs a new manifest:
+- `as_of` is the refresh time (Connection Guard rejects a changed manifest whose `as_of` is not newer); `full_build_at` is the time of the daily build the other lists come from.
+- Without a daily build in the last 48 hours the refresh stops, so a stalled build still ends in the plugins' `max-age-hours`.
+- The Tor and proxy lists refuse to shrink by more than 20 %, as in the daily build.
+- Connection Guard downloads the lists every `update-hours` (default 24); `update-hours: 1` gets the hourly lists.
 
 ## Evaluation (7 October 2026)
 
