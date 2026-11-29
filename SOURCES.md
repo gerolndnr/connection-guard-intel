@@ -83,6 +83,17 @@ The rules were chosen by leaving each of the 14 operators out of the build in tu
 
 `proxy.txt` takes an address when public proxy lists of at least two different maintainers name it on the same day, and keeps it for 7 days. Addresses inside a RELAY range are never listed. Only the address is published, never the port.
 
+[PaperStream Intel](https://paperstream.dev/api) supplements that list with its signed
+offline snapshot of public open proxies. PaperStream names
+[monosans/proxy-list](https://github.com/monosans/proxy-list) (MIT) as an upstream proxy source.
+The build verifies the publisher's Ed25519 signature and accepts the snapshot for up
+to 72 hours from its database build time. Only `proxy: true` with the `open-proxy`
+reason contributes. The build imports individual addresses, including small runs of
+adjacent addresses the database explicitly groups, and excludes relay, mobile and
+gaming-booster networks. It imports no community reports, VPN or hosting flags, or
+other fields and does not add these observations to the seven-day history.
+This is supplementary evidence, not an independent second vote for monosans.
+
 | List | Licence | Published |
 | --- | --- | --- |
 | monosans/proxy-list | MIT | yes (added 27 Nov 2026) |
@@ -98,4 +109,3 @@ The rules were chosen by leaving each of the 14 operators out of the build in tu
 With the MIT lists alone, 4,590 addresses met the two-maintainer rule on 7 October 2026, because most addresses come from one maintainer (ErcinDedeoglu). With all twelve maintainers, 31,905 did, and the benchmark's proxy cohort went from 17 to 68 of 100 listed, with no home or mobile address listed.
 
 monosans and proxifly are used since 27 November 2026. Until then they were left out because mc-antivpn-bench builds its proxy cohort from them (with vakhov), so Intel's proxy coverage on that cohort was not circular. The owner decided that product quality comes first: these are checked lists and among the ones bot tools load. Since then Intel's result on the benchmark's proxy cohort is circular, and the benchmark says so. vakhov is not used because its lists have not changed since February 2026.
-

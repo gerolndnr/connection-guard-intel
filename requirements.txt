@@ -1,0 +1,2 @@
+cryptography==45.0.7
+maxminddb==2.8.2

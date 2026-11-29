@@ -9,7 +9,7 @@ Lists for recognising VPN, Tor, privacy-relay and hosting addresses, built daily
 | `vpn.txt` | Commercial VPN servers and exits from 25 operators (including NymVPN's exit gateways), observed exits of further VPNs (ipapi.is), the ranges around them, and VPN-dominated data-centre networks: positive |
 | `tor.txt` | Tor exits, kept 3 days after they were last listed: positive |
 | `relay.txt` | iCloud Private Relay and Cloudflare WARP: its own setting. Connection Guard 0.6.1 lets them in by default; from 0.6.2 they count as VPN by default (`relay: VPN`), because a banned player can switch WARP on to come back |
-| `proxy.txt` | Open proxies named by public proxy lists of at least two different maintainers, kept 7 days: positive. Read by Connection Guard 0.6.1 and later; listed in `manifest.json` under `additional_lists`, which 0.6.0 ignores. Never inside a relay range. |
+| `proxy.txt` | Open proxies corroborated by two maintainers or explicitly identified by the signed PaperStream offline feed: positive. Read by Connection Guard 0.6.1 and later; listed in `manifest.json` under `additional_lists`, which 0.6.0 ignores. Never inside a relay range. |
 | `hosting.txt` | Data centres and clouds: its own setting. Connection Guard 0.6.1 treats it as review only; from 0.6.2 a hit blocks by default (`hosting: BLOCK`, `REVIEW` restores review only). The list therefore holds no consumer, mobile or transit networks. Data-centre networks dominated by VPN services are in `vpn.txt` instead (see SOURCES.md, Inference). |
 | `booster.txt` | Gaming booster nodes (Mudfish): a label. Connection Guard 0.6.2 lets them in by default (`booster: ALLOW`) or counts them as VPN (`booster: VPN`). Booster nodes are taken out of inferred VPN ranges, so older versions no longer refuse them either; a server a VPN operator publishes stays VPN. |
 | `p2p.txt` | Exits of peer-to-peer VPNs (VPN Gate, Mysterium, Urban VPN, Hola) and NymVPN exit gateways on home connections: other people's home connections, rotating. A label; Connection Guard 0.6.2 counts it as VPN by default (`p2p: VPN`, `ALLOW` lets them in). Exact addresses only, kept 3 days, never inside a relay or mobile network. |
@@ -29,6 +29,7 @@ Lists: `https://intel.connectionguard.net/{vpn,tor,relay,hosting,proxy,booster,p
 ## How it is built
 
 ```sh
+python -m pip install -r requirements.txt
 python -m intel.build --out dist          # published lists: only sources cleared in SOURCES.md
 python -m intel.build --out eval --all    # every source, for evaluation only
 python -m unittest discover -s tests
@@ -45,9 +46,9 @@ The pipeline:
    - a whole hosting network in which at least four VPN operators publish servers (SOURCES.md, Inference).
 4. Keeps addresses after their source stopped listing them:
    - VPN addresses: 14 days;
-   - proxies: 7 days;
+   - proxies corroborated by two maintainers: 7 days;
    - Tor exits: 3 days, from the Tor Project's CollecTor snapshots from the first build on.
-5. Takes a proxy only when lists of two different maintainers name it, and never lists an address inside a relay range.
+5. Takes a proxy named by lists of two different maintainers. It also adds explicit `open-proxy` addresses from PaperStream's authenticated offline data when that snapshot is at most 72 hours old at build time. These additional addresses are kept out of relay, mobile and gaming-booster networks and do not enter the seven-day proxy history. Player IPs are evaluated locally.
 6. Refuses to publish:
    - when one of the four main lists shrinks by more than 20 % in network count compared with the last published manifest (scheduled and manual builds; `allow_shrink` is a manual override for a reviewed change);
    - when `lists` holds anything but VPN, TOR, RELAY and HOSTING;

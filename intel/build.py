@@ -10,6 +10,7 @@ import base64
 import datetime
 import hashlib
 import ipaddress
+from itertools import chain
 import json
 import os
 import re
@@ -18,6 +19,7 @@ import time
 
 from .model import ADDITIONAL, BOOSTER, CATEGORIES, HOSTING, MOBILE, P2P, PROXY, RELAY, SHARED, TOR, VPN, Entry, fetch
 from .sources import SOURCES
+from . import paperstream
 
 LIST_LIMIT = 4 * 1024 * 1024  # the plugin's bound for one decompressed list
 ASN_SOURCE = re.compile(r'(asn|operator-asn|mobile-asn)-([0-9]+)$')
@@ -266,15 +268,16 @@ def failure_streaks(report, path):
 
 # Open proxies (evaluated 7 October 2026 on the benchmark's 692 addresses, see README): an address counts when lists of
 # at least two different maintainers name it on the same day, and stays for 7 days after that. Proxies often sit on
-# home connections whose address changes, so the history is half the VPN history. An address inside a RELAY range
-# (iCloud Private Relay, WARP) is never listed: many people share those exits.
+# home connections whose address changes, so the history is half the VPN history. The signed feed supplements
+# the result for that build only. An address inside a RELAY range is never listed.
 PROXY_MIN_LISTS = 2
 PROXY_HISTORY_DAYS = 7
+PROXY_NETWORK_LIMIT = 100_000  # NetworkIndex.MAX_RECORDS in the plugin.
 
 
-def proxy_networks(entries, groups, relay, path, now):
+def proxy_networks(entries, groups, relay, path, now, supplemental=(), protected=()):
     """Collapsed proxy list and how many of its addresses come from the history only."""
-    import ipaddress
+    from .evaluate import Index
     seen = {}
     for e in entries:
         if e.category == PROXY:
@@ -292,9 +295,10 @@ def proxy_networks(entries, groups, relay, path, now):
         json.dump(history, f, sort_keys=True)
     relay4 = _Index(n for n in relay if n.version == 4)
     relay6 = [n for n in relay if n.version == 6]
+    protected = Index(protected)
+    supplemental = (n for n in supplemental if n.network_address not in protected)
     keep = []
-    for k in history:
-        n = ipaddress.ip_network(k)
+    for n in chain(map(ipaddress.ip_network, history), supplemental):
         if (n in relay4) if n.version == 4 else any(n.subnet_of(r) for r in relay6):
             continue
         keep.append(n)
@@ -318,6 +322,7 @@ def build(out, include_all=False, force=False, sources=None, key_pem=None, now=N
                        for meta in lists_meta.values())):
             raise SystemExit('previous manifest must be a published manifest with all four network counts')
 
+    use_builtin_sources = not sources
     sources = [s for s in (sources or SOURCES) if include_all or s.redistribute]
     now = now or datetime.datetime.now(datetime.timezone.utc)
     as_of = now.strftime('%Y-%m-%dT%H:%M:%SZ')
@@ -331,8 +336,17 @@ def build(out, include_all=False, force=False, sources=None, key_pem=None, now=N
     _, dense = dense_hosting(entries, dense_min)
     counts = {c: len(n) for c, n in result.items()}
     warnings = check_shrink(previous, counts, force)
+    labels_by_kind = label_lists(entries, result)
+    supplemental = ()
+    if use_builtin_sources:
+        supplemental, source_report = paperstream.collect(now, fetch)
+        report.append(source_report)
     groups = {s.id: s.group for s in sources if s.group}
-    proxies, proxies_from_history = proxy_networks(entries, groups, result[RELAY], os.path.join(state or 'state', 'proxy-history.json'), now)
+    proxies, proxies_from_history = proxy_networks(
+        entries, groups, result[RELAY], os.path.join(state or 'state', 'proxy-history.json'), now,
+        supplemental, labels_by_kind[BOOSTER] + labels_by_kind[MOBILE])
+    if len(proxies) > PROXY_NETWORK_LIMIT:
+        raise SystemExit(f'{PROXY}: {len(proxies)} networks exceeds the plugin limit of {PROXY_NETWORK_LIMIT}')
     # Defaults (no error, not optional) are left out of each source's entry: the plugin reads at most 65,536 bytes.
     # RIPEstat ASN sources share one URL template and terms, given once under `asn_sources`.
     listed = [{k: v for k, v in r.items() if not (k == 'error' and v is None) and not (k == 'optional' and v is False)
@@ -344,7 +358,7 @@ def build(out, include_all=False, force=False, sources=None, key_pem=None, now=N
                     tor_addresses_from_history=tor_kept, tor_history_days=TOR_HISTORY_DAYS,
                     inference=dict(min_hits_24=MIN_HITS_24, min_24s_per_22=MIN_24S_PER_22, dense_asn_min_operators=dense_min,
                                    dense_asns={str(k): v for k, v in sorted(dense.items())}))
-    labels = [(c, n) for c, n in label_lists(entries, result).items() if n]
+    labels = [(c, n) for c, n in labels_by_kind.items() if n]
     for category, networks in list(result.items()) + ([(PROXY, proxies)] if proxies else []) + labels:
         body = render(category, networks, report, as_of)
         if len(body) > LIST_LIMIT:
@@ -392,7 +406,7 @@ def main(argv=None):
     alerts = []
     for r in failed:
         if r.get('optional'):
-            print(f"warning: optional source {r['id']} {r['status']}; its last addresses stay for {HISTORY_DAYS} days")
+            print(f"warning: optional source {r['id']} {r['status']}; using the remaining sources and any retained history")
         elif kept_by_history(r):
             days = HISTORY_DAYS if r['category'] == VPN else TOR_HISTORY_DAYS
             print(f"warning: source {r['id']} {r['status']} ({streaks[r['id']]} builds in a row); its last addresses stay for {days} days")

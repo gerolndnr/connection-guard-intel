@@ -22,7 +22,7 @@ jobs:
         with: { python-version: '3.12' }
       - uses: actions/setup-node@v4
         with: { node-version: 22 }
-      - run: pip install cryptography==45.0.7
+      - run: pip install -r requirements.txt
       - run: python -m unittest discover -s tests -v
       - run: node --test tests/worker.test.mjs
       - name: Read the last published baseline
