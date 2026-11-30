@@ -39,13 +39,13 @@ test("the public routes deliver exactly the primary lists and published optional
     "vpn.txt": "192.0.2.1\n", "tor.txt": "192.0.2.2\n",
     "relay.txt": "198.51.100.0/24\n", "hosting.txt": "203.0.113.0/24\n",
     "proxy.txt": "192.0.2.3\n", "booster.txt": "192.0.2.4\n", "mobile.txt": "2001:db8::/32\n",
-    "shared.txt": "192.0.2.5\n",
+    "p2p.txt": "192.0.2.6\n", "shared.txt": "192.0.2.5\n",
   };
   const entry = (name) => ({ file: name, sha256: hash(files[name]) });
   const { request, upstream } = fixture(t, files, {
     lists: { VPN: entry("vpn.txt"), TOR: entry("tor.txt"), RELAY: entry("relay.txt"), HOSTING: entry("hosting.txt") },
     additional_lists: { PROXY: entry("proxy.txt"), BOOSTER: entry("booster.txt"), MOBILE: entry("mobile.txt"),
-      SHARED: entry("shared.txt") },
+      P2P: entry("p2p.txt"), SHARED: entry("shared.txt") },
   });
   const index = await (await request("")).text();
   for (const [name, body] of Object.entries(files).filter(([name]) => name !== "shared.txt")) {
