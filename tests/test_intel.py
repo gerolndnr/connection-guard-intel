@@ -6,12 +6,13 @@ import io
 import ipaddress
 import json
 import os
+import re
 import tempfile
 import unittest
 import zipfile
 
 from intel import build, sources
-from intel.model import BOOSTER, HOSTING, MOBILE, P2P, RELAY, SHARED, TOR, VPN, Entry, net
+from intel.model import ADDITIONAL, BOOSTER, CATEGORIES, HOSTING, MOBILE, P2P, RELAY, SHARED, TOR, VPN, Entry, net
 
 
 def nets(entries):
@@ -539,6 +540,21 @@ class Refresh(unittest.TestCase):
                 json.dump({}, f)
             with self.assertRaisesRegex(SystemExit, 'PROXY: 10 -> 1 networks'):
                 self.refreshed(d, b'185.220.101.1\n', [('a', b'45.90.200.7:80\n'), ('b', b'45.90.200.7:80\n')], later)
+
+
+class Worker(unittest.TestCase):
+    EVALUATION_ONLY = {SHARED}  # built, never published, so intel.connectionguard.net has no route for it
+
+    def test_every_published_category_has_a_route(self):
+        # The Worker serves only the files named in its LISTS map; a new label without a route stays in manifest.json
+        # but answers 404, and plugins never get it (p2p.txt, 28-30 November 2026).
+        with open(os.path.join(os.path.dirname(__file__), '..', 'worker', 'index.js')) as f:
+            source = f.read()
+        routes = {name: (group, category) for name, group, category in
+                  re.findall(r'\["([a-z0-9]+\.txt)", \["((?:additional_)?lists)", "([A-Z0-9]+)"\]\]', source)}
+        expected = {f'{c.lower()}.txt': ('additional_lists' if c in ADDITIONAL else 'lists', c)
+                    for c in CATEGORIES + ADDITIONAL if c not in self.EVALUATION_ONLY}
+        self.assertEqual(routes, expected)
 
 
 if __name__ == '__main__':

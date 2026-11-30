@@ -11,7 +11,8 @@ const LISTS = new Map([
   ["relay.txt", ["lists", "RELAY"]], ["hosting.txt", ["lists", "HOSTING"]],
   ["proxy.txt", ["additional_lists", "PROXY"]],
   ["booster.txt", ["additional_lists", "BOOSTER"]], ["mobile.txt", ["additional_lists", "MOBILE"]],
-]); // SHARED remains evaluation-only.
+  ["p2p.txt", ["additional_lists", "P2P"]],
+]); // SHARED remains evaluation-only. tests/test_intel.py checks that every published category has a route here.
 const META = new Map([["manifest.json", "application/json"], ["manifest.json.sig", TEXT]]);
 const HEADERS = { "x-robots-tag": "noindex", "access-control-allow-origin": "*" };
 
