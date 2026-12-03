@@ -79,3 +79,46 @@ test("missing optional metadata does not affect the core, and wrong label bytes 
   assert.equal((await request("mobile.txt")).status, 502);
   assert.ok(!upstream.some((url) => url.includes("mobile.txt")));
 });
+
+// The release list of the plugin repository: served only as a pair that verifies against a pinned key.
+async function releaseKey() {
+  const { generateKeyPairSync, sign } = await import("node:crypto");
+  const { publicKey, privateKey } = generateKeyPairSync("ec", { namedCurve: "P-256" });
+  const spki = publicKey.export({ type: "spki", format: "der" }).toString("base64");
+  // DER signature, base64 with a newline: what ci/release_index.py publishes.
+  return { spki, sign: (body) => sign("sha256", Buffer.from(body), privateKey).toString("base64") + "\n" };
+}
+
+test("the release list and its signature are served as a verified pair from the plugin repository", async (t) => {
+  const key = await releaseKey();
+  const list = '{"schema":1,"issued":"2026-12-10T12:00:00Z","releases":[{"notes":{"de":["Schlüssel"]}}]}\n';
+  const signature = key.sign(list); // ECDSA signatures differ each time: keep the published one
+  const { upstream } = fixture(t, { "releases.json": list, "releases.json.sig": signature }, {});
+  const pending = [];
+  const ctx = { waitUntil(promise) { pending.push(promise); } };
+  const request = (path, method = "GET") => worker.fetch(new Request(host + path, { method }), { RELEASE_KEYS: key.spki }, ctx);
+  const served = await request("releases.json");
+  assert.equal(served.status, 200);
+  assert.equal(served.headers.get("content-type"), "application/json");
+  assert.equal(await served.text(), list);
+  assert.equal(await (await request("releases.json.sig")).text(), signature);
+  assert.ok(upstream.every((url) => !url.includes("releases") || url.startsWith("https://raw.githubusercontent.com/gerolndnr/connection-guard/release-index/")));
+  await Promise.all(pending);
+  const before = upstream.length;
+  assert.equal((await request("releases.json", "HEAD")).status, 200);
+  assert.equal(upstream.length, before, "the verified pair is cached");
+  assert.ok((await (await request("")).text()).includes("releases.json.sig"));
+});
+
+test("a list whose signature does not match, or no pinned key, is not served", async (t) => {
+  const key = await releaseKey(), stranger = await releaseKey();
+  const list = '{"schema":1,"releases":[]}\n';
+  fixture(t, { "releases.json": list.replace("[]", '["changed"]'), "releases.json.sig": key.sign(list) }, {});
+  const ctx = { waitUntil() {} };
+  const stale = await worker.fetch(new Request(host + "releases.json"), { RELEASE_KEYS: key.spki }, ctx);
+  assert.equal(stale.status, 503);
+  assert.equal(stale.headers.get("retry-after"), "60");
+  const signedByStranger = await worker.fetch(new Request(host + "releases.json.sig"), { RELEASE_KEYS: stranger.spki }, ctx);
+  assert.equal(signedByStranger.status, 503);
+  assert.equal((await worker.fetch(new Request(host + "releases.json"), {}, ctx)).status, 503, "the pinned production keys never signed this");
+});

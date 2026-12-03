@@ -16,6 +16,20 @@ const LISTS = new Map([
 const META = new Map([["manifest.json", "application/json"], ["manifest.json.sig", TEXT]]);
 const HEADERS = { "x-robots-tag": "noindex", "access-control-allow-origin": "*" };
 
+// Connection Guard's release list for update notices and /cg update, from the branch `release-index` of the plugin
+// repository (signed there by the workflow release-index.yml). The two halves are served only as a pair that verifies
+// against a pinned release key, so a list and its signature always belong together: right after a new list is published,
+// a pair whose halves have not both reached GitHub's CDN is answered with 503 (retry shortly). The plugin verifies the
+// signature itself; this check only keeps the pair consistent.
+const RELEASES = "https://raw.githubusercontent.com/gerolndnr/connection-guard/release-index/";
+const RELEASE_FILES = new Map([["releases.json", "application/json"], ["releases.json.sig", TEXT]]);
+// The public keys in core/src/main/resources/connectionguard-release-keys.pem (current, next); rotate both places together.
+const RELEASE_KEYS = [
+  "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAE7a5cHYEg7+yFeT/XgtzPRCEYnUQ99xv5SOqvVrpBYs/QS2UCwmQ71XmWpqzugo/YQwnXIY4NoLtBdXVtqmdvzg==",
+  "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEtY7U3oto5QXHXGnjfAaTRZ76r7hlW3nQAYlqYBEceBU2QXyicegEbLYRp0zPuYx156/3jc8MtunrykLctauxZA==",
+];
+const RELEASE_MAX_BYTES = 262144; // ReleaseIndex.MAX_BYTES in the plugin
+
 async function cached(key, load, ctx) {
   const request = new Request(key);
   let response = await caches.default.match(request);
@@ -56,17 +70,75 @@ async function list(name, ctx) {
   }, ctx);
 }
 
+const bytes = (b64) => Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
+
+// DER SEQUENCE { INTEGER r, INTEGER s } (what Java and openssl write) -> r || s (what WebCrypto verifies).
+function rawSignature(der) {
+  if (der.length < 8 || der[0] !== 0x30 || der[1] !== der.length - 2) return null;
+  const raw = new Uint8Array(64);
+  let at = 2;
+  for (let part = 0; part < 2; part++) {
+    if (der[at] !== 0x02) return null;
+    const length = der[at + 1];
+    let value = der.subarray(at + 2, at + 2 + length);
+    if (value.length !== length) return null;
+    while (value.length > 32 && value[0] === 0) value = value.subarray(1);
+    if (value.length > 32) return null;
+    raw.set(value, part * 32 + 32 - value.length);
+    at += 2 + length;
+  }
+  return at === der.length ? raw : null;
+}
+
+async function releaseSigned(body, signature, keys) {
+  let raw;
+  try { raw = rawSignature(bytes(signature)); } catch { return false; }
+  if (raw === null) return false;
+  for (const spki of keys) {
+    const key = await crypto.subtle.importKey("spki", bytes(spki), { name: "ECDSA", namedCurve: "P-256" }, false, ["verify"]);
+    if (await crypto.subtle.verify({ name: "ECDSA", hash: "SHA-256" }, key, raw, body)) return true;
+  }
+  return false;
+}
+
+async function releases(name, env, ctx) {
+  const key = new Request(RELEASES + "verified-pair");
+  let pair = await caches.default.match(key);
+  if (!pair) {
+    // A new query each minute skips copies GitHub's CDN still holds from before the last publication.
+    const fresh = `?minute=${Math.floor(Date.now() / 60000)}`;
+    const [list, sig] = await Promise.all([...RELEASE_FILES.keys()].map((file) => fetch(RELEASES + file + fresh)));
+    if (!list.ok || !sig.ok) return new Response("release list temporarily unavailable\n", { status: 502 });
+    const body = new Uint8Array(await list.arrayBuffer());
+    const signature = (await sig.text()).trim();
+    const keys = env?.RELEASE_KEYS ? String(env.RELEASE_KEYS).split(",") : RELEASE_KEYS; // tests only; production pins
+    if (body.length > RELEASE_MAX_BYTES || !(await releaseSigned(body, signature, keys))) {
+      return new Response("the release list is being updated, retry in a minute\n", { status: 503, headers: { "retry-after": "60" } });
+    }
+    let text;
+    try { text = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(body); }
+    catch { return new Response("release list temporarily unavailable\n", { status: 502 }); }
+    pair = Response.json({ list: text, signature }, { headers: { "cache-control": "public, max-age=60" } });
+    ctx.waitUntil(caches.default.put(key, pair.clone()));
+  }
+  const { list, signature } = await pair.json();
+  return new Response(name === "releases.json" ? list : signature + "\n",
+    { headers: { ...HEADERS, "content-type": RELEASE_FILES.get(name), "cache-control": "public, max-age=60" } });
+}
+
 export default {
   async fetch(request, env, ctx) {
     if (request.method !== "GET" && request.method !== "HEAD") return new Response("method not allowed\n", { status: 405 });
     const name = new URL(request.url).pathname.slice(1);
     if (name === "") {
       return new Response(`Connection Guard Intel Local lists: ${[...LISTS.keys(), ...META.keys()].join(", ")}\n` +
-        "Source and terms: https://github.com/gerolndnr/connection-guard-intel\n", { headers: { "content-type": TEXT } });
+        "Source and terms: https://github.com/gerolndnr/connection-guard-intel\n" +
+        `Connection Guard release list for update notices: ${[...RELEASE_FILES.keys()].join(", ")}\n`, { headers: { "content-type": TEXT } });
     }
     let response;
     if (META.has(name)) response = await meta(name, ctx);
     else if (LISTS.has(name)) response = await list(name, ctx);
+    else if (RELEASE_FILES.has(name)) response = await releases(name, env, ctx);
     else return new Response("not found\n", { status: 404 });
     return request.method === "HEAD" ? new Response(null, { status: response.status, headers: response.headers }) : response;
   },
