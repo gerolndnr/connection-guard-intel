@@ -26,6 +26,8 @@ An address that is on no list is **unknown**, not clean. Connection Guard then a
 
 Lists: `https://intel.connectionguard.net/{vpn,tor,relay,hosting,proxy,booster,p2p,mobile}.txt`, `manifest.json` and `manifest.json.sig`, rebuilt daily, with `tor.txt` and `proxy.txt` refreshed every hour. Sources, terms and the takedown route are in [SOURCES.md](SOURCES.md); corrections and objections go to legal@connectionguard.net.
 
+The same host also serves `releases.json` and `releases.json.sig`: Connection Guard's signed release list for update notices, built in the [plugin repository](https://github.com/gerolndnr/connection-guard/blob/master/docs/UPDATES.md) and only passed through here.
+
 ## How it is built
 
 ```sh
