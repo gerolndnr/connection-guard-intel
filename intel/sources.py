@@ -26,7 +26,7 @@ class Source:
     redistribute: bool
     headers: dict = field(default_factory=dict)
     # Optional sources may fail without stopping the build (reported in the manifest; the 14-day history keeps their
-    # last addresses). Used for operators that block data-centre clients such as CI runners.
+    # last addresses). Used for operators that block data-centre clients such as CI runners, or automated requests at all.
     optional: bool = False
     # Proxy lists: the maintainer. An address counts only when lists of at least two different maintainers name it.
     group: str = ''
@@ -589,8 +589,10 @@ SOURCES = [
            'Public locations API (pool host names, resolved by DNS), no licence text.', True),
     Source('privatevpn', VPN, 'https://privatevpn.com/serverlist/', page_hosts('privatevpn', r'[a-z0-9-]+\.pvdata\.host'),
            'Public server page (host names, resolved by DNS), no licence text.', True),
+    # vpn.ac put its whole site behind a Cloudflare challenge (HTTP 403, `cf-mitigated: challenge`; every build since
+    # 25 December 2026). The build does not work around it; the source counts again as soon as the page answers.
     Source('vpnac', VPN, 'https://vpn.ac/status', page_hosts('vpnac', r'\b[a-z]{2}[0-9]{1,2}\.vpn\.ac\b'),
-           'Public status page (host names, resolved by DNS), no licence text.', True),
+           'Public status page (host names, resolved by DNS), no licence text.', True, optional=True),
     Source('fastestvpn', VPN, 'https://support.fastestvpn.com/vpn-servers/', page_hosts('fastestvpn', r'[a-z0-9-]+\.jumptoserver\.com'),
            'Public server page (host names, resolved by DNS), no licence text.', True),
     # Added 13 October 2026 under the same decision and safeguards; suggested by zowi. The page footer says

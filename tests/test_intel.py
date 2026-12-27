@@ -354,6 +354,13 @@ class FailedSources(unittest.TestCase):
             self.assertEqual(self.run_main(d, [self.source('worldvpn', VPN, status='ok'), self.source('tor-bulk-exit-list', TOR, status='ok')]), '')
             self.assertEqual(self.run_main(d, [self.source('worldvpn', VPN)]), '')
 
+    def test_operators_that_refuse_automated_requests_never_alert(self):
+        refusing = [s for s in sources.SOURCES if s.id in ('ipvanish', 'vpnac')]
+        self.assertEqual(len(refusing), 2)
+        with tempfile.TemporaryDirectory() as d, contextlib.redirect_stdout(io.StringIO()):
+            for _ in range(4):
+                self.assertEqual(self.run_main(d, [self.source(s.id, s.category, optional=s.optional) for s in refusing]), '')
+
     def test_a_source_without_history_stops_the_lists(self):
         for sid, category in (('aws', HOSTING), ('icloud-private-relay', RELAY), ('operator-asn-9009', VPN)):
             with self.subTest(sid), tempfile.TemporaryDirectory() as d, contextlib.redirect_stdout(io.StringIO()):
